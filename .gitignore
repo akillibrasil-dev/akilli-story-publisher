@@ -1,0 +1,5 @@
+.env
+.env.*
+wp-config.php
+*.zip
+/vendor/
