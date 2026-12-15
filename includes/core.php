@@ -8,6 +8,7 @@ function aksp_install(){
         id bigint unsigned NOT NULL AUTO_INCREMENT,
         post_id bigint unsigned NOT NULL,
         platform varchar(16) NOT NULL,
+        manual tinyint unsigned NOT NULL DEFAULT 0,
         target_id varchar(32) NOT NULL,
         image_url text NOT NULL,
         image_name varchar(80) NOT NULL,
@@ -25,8 +26,10 @@ function aksp_install(){
         UNIQUE KEY post_platform_target (post_id,platform,target_id),
         KEY due (status,next_at)
     ) $collate;");
+    if($wpdb->get_var("SHOW COLUMNS FROM $table LIKE 'manual'")==='manual')update_option('aksp_schema_version','1',false);
     if (!wp_next_scheduled('aksp_tick')) wp_schedule_event(time()+60,'aksp_minute','aksp_tick');
 }
+function aksp_upgrade_schema(){if(get_option('aksp_schema_version','')!=='1')aksp_install();}
 function aksp_deactivate(){wp_clear_scheduled_hook('aksp_tick');if(function_exists('as_unschedule_all_actions'))as_unschedule_all_actions('aksp_job',null,'aksp');}
 function aksp_config(){return wp_parse_args(get_option('aksp_config',[]),[
     'app_id'=>'1506539578092805','config_id'=>'1144404168487287','version'=>'v27.0',
@@ -66,7 +69,9 @@ function aksp_image_store($url){
     if(!is_string($url)||strlen($url)>2048||!aksp_host_allowed($url))return new WP_Error('aksp_image_host','Use HTTPS e um domínio autorizado.',['status'=>400]);
     $res=wp_safe_remote_get($url,['timeout'=>20,'redirection'=>0,'limit_response_size'=>8*1024*1024+1]);
     if(is_wp_error($res)||wp_remote_retrieve_response_code($res)!==200)return new WP_Error('aksp_image_fetch','Não foi possível obter a imagem pública.',['status'=>422]);
-    $bytes=wp_remote_retrieve_body($res);
+    return aksp_image_store_bytes(wp_remote_retrieve_body($res));
+}
+function aksp_image_store_bytes($bytes){
     if(!aksp_valid_image($bytes))return new WP_Error('aksp_image_format','A imagem deve ser JPEG 1080 × 1920, até 8 MiB.',['status'=>422]);
     $d=aksp_image_dir();if(!wp_mkdir_p($d['path']))return new WP_Error('aksp_disk','Diretório de imagens indisponível.',['status'=>500]);
     $name=bin2hex(random_bytes(24)).'.jpg';$file=$d['path'].'/'.$name;

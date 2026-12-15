@@ -6,23 +6,26 @@ function aksp_routes(){
     register_rest_route('akilli-story/v1','/oauth/callback',['methods'=>'GET','callback'=>'aksp_oauth_callback','permission_callback'=>'__return_true']);
 }
 function aksp_get_job($id){global $wpdb;$t=aksp_table();return $wpdb->get_row($wpdb->prepare("SELECT * FROM $t WHERE id=%d",$id));}
-function aksp_public_job($j){return ['id'=>(int)$j->id,'post_id'=>(int)$j->post_id,'platform'=>$j->platform,'target_id'=>$j->target_id,'status'=>$j->status,'stage'=>$j->stage,'attempts'=>(int)$j->attempts,'published_id'=>$j->published_id,'next_at'=>$j->next_at,'updated_at'=>$j->updated_at,'error'=>$j->error];}
+function aksp_public_job($j){return ['id'=>(int)$j->id,'post_id'=>(int)$j->post_id,'platform'=>$j->platform,'source'=>!empty($j->manual)?'manual':'rest','target_id'=>$j->target_id,'status'=>$j->status,'stage'=>$j->stage,'attempts'=>(int)$j->attempts,'published_id'=>$j->published_id,'next_at'=>$j->next_at,'updated_at'=>$j->updated_at,'error'=>$j->error];}
 function aksp_job_status($r){$j=aksp_get_job((int)$r['id']);return $j?rest_ensure_response(aksp_public_job($j)):new WP_Error('not_found','Tarefa inexistente.',['status'=>404]);}
 function aksp_existing($post,$platform,$target){global $wpdb;$t=aksp_table();return $wpdb->get_row($wpdb->prepare("SELECT * FROM $t WHERE post_id=%d AND platform=%s AND target_id=%s",$post,$platform,$target));}
-function aksp_enqueue(WP_REST_Request $r){
+function aksp_enqueue(WP_REST_Request $r){return aksp_enqueue_internal($r,false);}
+// Manual mode is only set by the server-side administrator handler, never by REST parameters.
+function aksp_enqueue_internal(WP_REST_Request $r,bool $manual=false,?string $bytes=null){
     global $wpdb;$c=aksp_config();$conn=aksp_connection();$id=absint($r->get_param('post_id'));
+    if($manual&&(!current_user_can('manage_options')||!current_user_can('publish_posts')||!current_user_can('edit_post',$id)))return new WP_Error('aksp_forbidden','Acesso negado.',['status'=>403]);
     if(get_post_type($id)!=='post'||get_post_status($id)!=='publish')return new WP_Error('aksp_post','Somente artigos publicados.',['status'=>409]);
-    if(!$c['enabled']||empty($conn['token'])||($conn['page_id']??'')!==$c['page_id']||($conn['ig_id']??'')!==$c['ig_id'])return new WP_Error('aksp_disabled','Publicação desativada ou conta não conectada.',['status'=>409]);
+    if((!$manual&&!$c['enabled'])||empty($conn['token'])||($conn['page_id']??'')!==$c['page_id']||($conn['ig_id']??'')!==$c['ig_id'])return new WP_Error('aksp_disabled','Publicação desativada ou conta não conectada.',['status'=>409]);
     $platforms=$r->get_param('platforms');if(!is_array($platforms)||!$platforms||count($platforms)>2||array_filter($platforms,fn($v)=>!is_string($v)||!in_array($v,['instagram','facebook'],true)))return new WP_Error('aksp_platform','Selecione instagram e/ou facebook.',['status'=>400]);
     $platforms=array_unique($platforms);$jobs=[];$missing=[];
     foreach($platforms as $p){$target=$p==='instagram'?$c['ig_id']:$c['page_id'];$old=aksp_existing($id,$p,$target);if($old)$jobs[]=aksp_public_job($old);else $missing[$p]=$target;}
     if(!$missing)return new WP_REST_Response(['jobs'=>$jobs,'duplicate'=>true],200);
     $when=time();$now=$r->get_param('publish_now');if($now===false){$scheduled=$r->get_param('scheduled_at');$when=is_string($scheduled)?strtotime($scheduled):false;if(!$when||$when<time()||$when>time()+7*DAY_IN_SECONDS)return new WP_Error('aksp_schedule','Agende até 7 dias, com data ISO 8601.',['status'=>400]);}
     elseif($now!==null&&$now!==true)return new WP_Error('aksp_schedule','publish_now deve ser booleano.',['status'=>400]);
-    $image=aksp_image_store($r->get_param('story_image_url'));if(is_wp_error($image))return $image;
+    $image=$manual?aksp_image_store_bytes($bytes):aksp_image_store($r->get_param('story_image_url'));if(is_wp_error($image))return $image;
     $t=aksp_table();$added=0;$errors=[];
     foreach($missing as $p=>$target){
-        $ok=$wpdb->query($wpdb->prepare("INSERT INTO $t (post_id,platform,target_id,image_url,image_name,status,stage,next_at,created_at,updated_at,error) VALUES (%d,%s,%s,%s,%s,'queued','prepare',%s,%s,%s,'') ON DUPLICATE KEY UPDATE id=id",$id,$p,$target,$image['url'],$image['name'],gmdate('Y-m-d H:i:s',$when),aksp_now(),aksp_now()));
+        $ok=$wpdb->query($wpdb->prepare("INSERT INTO $t (post_id,platform,manual,target_id,image_url,image_name,status,stage,next_at,created_at,updated_at,error) VALUES (%d,%s,%d,%s,%s,%s,'queued','prepare',%s,%s,%s,'') ON DUPLICATE KEY UPDATE id=id",$id,$p,(int)$manual,$target,$image['url'],$image['name'],gmdate('Y-m-d H:i:s',$when),aksp_now(),aksp_now()));
         $job=aksp_existing($id,$p,$target);if(!$job){$errors[]=$p;continue;}
         if($ok===1){$added++;aksp_schedule((int)$job->id,$when);}
         $jobs[]=aksp_public_job($job);
@@ -38,10 +41,9 @@ function aksp_worker(){
     // Uma operação final de resultado incerto nunca é repetida automaticamente.
     $wpdb->query($wpdb->prepare("UPDATE $t SET status='uncertain',error='Worker interrompido na publicação; verifique a rede antes de qualquer nova tentativa.',locked_at=NULL,updated_at=%s WHERE status='running' AND stage='publishing' AND locked_at<%s",$now,$stale));
     $wpdb->query($wpdb->prepare("UPDATE $t SET status='queued',locked_at=NULL,updated_at=%s WHERE status='running' AND stage<>'publishing' AND locked_at<%s",$now,$stale));
-    if(aksp_config()['enabled']){
-        $ids=$wpdb->get_col($wpdb->prepare("SELECT id FROM $t WHERE status='queued' AND next_at<=%s ORDER BY next_at,id LIMIT 5",$now));
-        foreach($ids as $id)aksp_process((int)$id);
-    }
+    $scope=aksp_config()['enabled']?'':' AND manual=1';
+    $ids=$wpdb->get_col($wpdb->prepare("SELECT id FROM $t WHERE status='queued' AND next_at<=%s$scope ORDER BY next_at,id LIMIT 5",$now));
+    foreach($ids as $id)aksp_process((int)$id);
     // Remover somente arquivos próprios sem tarefas ainda pendentes; manter logs.
     $dir=aksp_image_dir()['path'];$files=glob($dir.'/*.jpg')?:[];
     foreach(array_slice($files,0,200) as $file){if(filemtime($file)>time()-2*DAY_IN_SECONDS)continue;$name=basename($file);
@@ -49,8 +51,9 @@ function aksp_worker(){
     }
 }
 function aksp_process($id){
-    global $wpdb;$t=aksp_table();$c=aksp_config();if(!$c['enabled'])return;
-    $now=aksp_now();$claimed=$wpdb->query($wpdb->prepare("UPDATE $t SET status='running',locked_at=%s,updated_at=%s WHERE id=%d AND status='queued' AND next_at<=%s",$now,$now,$id,$now));if($claimed!==1)return;
+    global $wpdb;$t=aksp_table();$c=aksp_config();$scope=$c['enabled']?'':' AND manual=1';
+    if(empty(aksp_connection()['token']))return;
+    $now=aksp_now();$claimed=$wpdb->query($wpdb->prepare("UPDATE $t SET status='running',locked_at=%s,updated_at=%s WHERE id=%d AND status='queued' AND next_at<=%s$scope",$now,$now,$id,$now));if($claimed!==1)return;
     $j=aksp_get_job($id);if(!$j)return;$final=false;
     try{
         $conn=aksp_connection();$target=$j->platform==='instagram'?($conn['ig_id']??''):($conn['page_id']??'');$token=aksp_open($conn['token']??'');

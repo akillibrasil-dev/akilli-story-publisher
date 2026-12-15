@@ -1,4 +1,4 @@
-# Akilli Story Publisher v0.1.0
+# Akilli Story Publisher v0.1.1
 
 Plugin WordPress independente para distribuição de imagens JPEG 1080 × 1920 nos Stories do Instagram Business e de páginas do Facebook. Não gera imagens, CTAs ou notícias, não insere mídia no artigo e não publica no feed.
 
@@ -12,7 +12,7 @@ Plugin WordPress independente para distribuição de imagens JPEG 1080 × 1920 n
 4. Configure o App Secret preferencialmente em `wp-config.php`, antes da linha de encerramento da configuração: `define('AKSP_META_APP_SECRET', 'SEU_SEGREDO');` (ou informe no campo de senha do painel; ele será cifrado com Sodium e chave derivada dos salts do WordPress). Nunca cole em GitHub, mensagens ou logs. Mudanças dos salts invalidam os tokens cifrados. Configure a modalidade de token de usuário no Facebook Login for Business; o fluxo tenta trocar o token inicial por token de longa duração e obter token da Página. Se o Config ID usar token de usuário do sistema, a configuração precisa ser ajustada ou o fluxo adaptado.
 5. Confirme a URL de callback exibida no painel. Para Akilli News: `https://akillibrasil.com/news/wp-json/akilli-story/v1/oauth/callback`. Ela deve coincidir exatamente com a autorizada na Meta. Use permalinks REST ativos e HTTPS; o navegador deve permanecer logado no WordPress durante o OAuth.
 6. Clique **Autorizar / reconectar Meta**, autorize a Página e o Instagram associados. A API verifica o vínculo e `can_post`. Confirme separadamente que @akillinews.brasil é Business (não apenas Creator), e que as permissões `instagram_basic`, `instagram_content_publish`, `pages_show_list`, `pages_read_engagement`, `pages_manage_posts` foram concedidas aos ativos. A conexão de leitura não prova publicação. Tokens revogados ou expirados exigem nova autorização; não prometemos renovação automática.
-7. Autorize um teste controlado antes de habilitar publicação. Habilite a caixa de publicação automática e salve. A opção vem desligada por padrão. Não envie solicitações de produção até validar as duas redes.
+7. Com a automação REST desligada, use **Publicação manual de teste**: selecione o ID de um artigo publicado, envie JPEG de 1080 × 1920 (até 8 MiB), escolha as redes e confirme a publicação pública. O teste usa a mesma fila e idempotência; não cria attachment. Consulte o histórico. Somente após validar as duas redes, habilite a automação REST. A atualização v0.1.1 migra a tabela com a coluna `manual` (tarefas antigas permanecem REST) e preserva configurações e tokens. Tarefas manuais continuam processáveis com a automação REST desativada. Uma tarefa REST já existente para o mesmo destino não é convertida nem duplicada.
 
 ## Cron
 

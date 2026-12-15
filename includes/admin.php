@@ -29,8 +29,43 @@ function aksp_screen(){
     <p><?php echo empty($conn['token'])?'Não conectado.':'Conectado localmente: '.esc_html(($conn['page_name']??'').' / @'.($conn['ig_name']??'').' — '.($conn['connected_at']??''));?> A conexão não comprova elegibilidade para Stories.</p>
     <form style="display:inline-block" method="post" action="<?php echo esc_url(admin_url('admin-post.php'));?>"><input type="hidden" name="action" value="aksp_connect"><?php wp_nonce_field('aksp_connect');submit_button('Autorizar / reconectar Meta','primary','submit',false);?></form>
     <form style="display:inline-block;margin-left:8px" method="post" action="<?php echo esc_url(admin_url('admin-post.php'));?>"><input type="hidden" name="action" value="aksp_disconnect"><?php wp_nonce_field('aksp_disconnect');submit_button('Desconectar localmente','secondary','submit',false);?></form>
+    <h2>Publicação manual de teste</h2>
+    <p>Envie uma imagem exclusiva do Story, sem ativar a automação REST. O teste é uma publicação real nas redes selecionadas; o artigo e o feed não são alterados.</p>
+    <?php if(empty($conn['token'])):?><p>Autorize a Meta antes de publicar.</p><?php else:?>
+    <form method="post" enctype="multipart/form-data" action="<?php echo esc_url(admin_url('admin-post.php'));?>">
+      <input type="hidden" name="action" value="aksp_manual"><?php wp_nonce_field('aksp_manual');?>
+      <table class="form-table">
+       <tr><th><label for="aksp_post_id">Artigo publicado (ID)</label></th><td><input type="number" min="1" step="1" name="post_id" id="aksp_post_id" list="aksp_recent_posts" required><datalist id="aksp_recent_posts"><?php foreach(get_posts(['post_type'=>'post','post_status'=>'publish','numberposts'=>30]) as $post):?><option value="<?php echo (int)$post->ID;?>"><?php echo esc_html(get_the_title($post));?></option><?php endforeach;?></datalist><p class="description">Digite o ID do artigo ou selecione um dos recentes.</p></td></tr>
+       <tr><th><label for="aksp_manual_image">Imagem do Story</label></th><td><input type="file" accept="image/jpeg,.jpg,.jpeg" name="story_image" id="aksp_manual_image" required><p class="description">JPEG de 1080 × 1920, até 8 MiB. Não entra na biblioteca de mídia.</p></td></tr>
+       <tr><th>Redes</th><td><label><input type="checkbox" name="platforms[]" value="instagram" checked> Instagram</label><br><label><input type="checkbox" name="platforms[]" value="facebook" checked> Facebook</label></td></tr>
+       <tr><th>Confirmação</th><td><label><input type="checkbox" name="confirm_public" value="1" required> Autorizo uma publicação pública real nas redes selecionadas.</label></td></tr>
+      </table><?php submit_button('Publicar Story de teste');?>
+    </form><?php endif;?>
     <h2>Integração REST</h2><p><code>POST <?php echo esc_html(rest_url('akilli-story/v1/publish'));?></code> — autenticação via Application Password de usuário autorizado a editar/publicar o artigo.</p><p>Worker: <?php echo function_exists('as_schedule_single_action')?'Action Scheduler + WP-Cron':'Fila própria + WP-Cron';?>. Próximo cron: <?php echo esc_html(wp_next_scheduled('aksp_tick')?gmdate('Y-m-d H:i:s',wp_next_scheduled('aksp_tick')).' UTC':'não agendado');?></p>
-    <h2>Histórico (50 últimas tarefas)</h2><table class="widefat striped"><thead><tr><th>ID / Post</th><th>Rede</th><th>Status / etapa</th><th>Tentativas</th><th>ID publicado</th><th>Diagnóstico</th><th>Ação</th></tr></thead><tbody>
-    <?php foreach($jobs as $j):?><tr><td><?php echo (int)$j->id.' / '.(int)$j->post_id;?></td><td><?php echo esc_html($j->platform);?></td><td><?php echo esc_html($j->status.' / '.$j->stage);?></td><td><?php echo (int)$j->attempts;?></td><td><?php echo esc_html($j->published_id);?></td><td><?php echo esc_html($j->error);?></td><td><?php if($j->status==='failed'&&$j->stage!=='publishing'):?><form method="post" action="<?php echo esc_url(admin_url('admin-post.php'));?>"><input type="hidden" name="action" value="aksp_retry"><input type="hidden" name="id" value="<?php echo (int)$j->id;?>"><?php wp_nonce_field('aksp_retry');submit_button('Reprocessar','small','submit',false);?></form><?php elseif($j->status==='uncertain'):?>Verificar na rede<?php endif;?></td></tr><?php endforeach;?>
+    <h2>Histórico (50 últimas tarefas)</h2><table class="widefat striped"><thead><tr><th>ID / Post</th><th>Rede / origem</th><th>Status / etapa</th><th>Tentativas</th><th>ID publicado</th><th>Diagnóstico</th><th>Ação</th></tr></thead><tbody>
+    <?php foreach($jobs as $j):?><tr><td><?php echo (int)$j->id.' / '.(int)$j->post_id;?></td><td><?php echo esc_html($j->platform.(!empty($j->manual)?' / manual':' / REST'));?></td><td><?php echo esc_html($j->status.' / '.$j->stage);?></td><td><?php echo (int)$j->attempts;?></td><td><?php echo esc_html($j->published_id);?></td><td><?php echo esc_html($j->error);?></td><td><?php if($j->status==='failed'&&$j->stage!=='publishing'):?><form method="post" action="<?php echo esc_url(admin_url('admin-post.php'));?>"><input type="hidden" name="action" value="aksp_retry"><input type="hidden" name="id" value="<?php echo (int)$j->id;?>"><?php wp_nonce_field('aksp_retry');submit_button('Reprocessar','small','submit',false);?></form><?php elseif($j->status==='uncertain'):?>Verificar na rede<?php endif;?></td></tr><?php endforeach;?>
     </tbody></table></div><?php
+}
+
+function aksp_manual_admin(){
+    if(!current_user_can('manage_options')||!current_user_can('publish_posts'))wp_die('Acesso negado.','',['response'=>403]);
+    check_admin_referer('aksp_manual');
+    if(($_POST['confirm_public']??'')!=='1')aksp_notice('Confirme a autorização de publicação pública.');
+    $id=isset($_POST['post_id'])&&is_scalar($_POST['post_id'])?absint($_POST['post_id']):0;
+    if(!$id||!current_user_can('edit_post',$id)||get_post_type($id)!=='post'||get_post_status($id)!=='publish')aksp_notice('Selecione um artigo publicado que você possa editar.');
+    $file=$_FILES['story_image']??null;
+    if(!is_array($file)||($file['error']??null)!==UPLOAD_ERR_OK||!is_string($file['tmp_name']??null)||!is_uploaded_file($file['tmp_name']))aksp_notice('Envie uma imagem JPEG válida. Verifique o limite de upload do servidor.');
+    $size=filesize($file['tmp_name']);if($size===false||$size<4||$size>8*1024*1024)aksp_notice('A imagem deve ter até 8 MiB.');
+    $bytes=file_get_contents($file['tmp_name'],false,null,0,8*1024*1024+1);
+    if(!aksp_valid_image($bytes))aksp_notice('A imagem deve ser JPEG 1080 × 1920, até 8 MiB.');
+    $platforms=isset($_POST['platforms'])&&is_array($_POST['platforms'])?wp_unslash($_POST['platforms']):[];
+    $r=new WP_REST_Request('POST');$r->set_param('post_id',$id);$r->set_param('platforms',$platforms);$r->set_param('publish_now',true);
+    $out=aksp_enqueue_internal($r,true,$bytes);
+    if(is_wp_error($out))aksp_notice($out->get_error_message());
+    $data=$out->get_data();$summary=[];
+    foreach($data['jobs']??[] as $j)$summary[]=$j['platform'].' #'.$j['id'].' ('.$j['status'].' / '.$j['source'].')';
+    $message='Tarefas: '.implode('; ',$summary).'. Confira o histórico; o enfileiramento não confirma publicação.';
+    if(!empty($data['duplicate']))$message='Nenhuma duplicata criada. '.$message;
+    if(!empty($data['failed_to_queue']))$message.=' Falha ao enfileirar: '.implode(', ',$data['failed_to_queue']).'.';
+    aksp_notice($message);
 }
